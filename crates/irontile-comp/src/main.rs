@@ -7,6 +7,7 @@
 mod action;
 mod backend;
 mod config;
+mod constraint;
 mod cursor;
 mod device;
 mod environment;

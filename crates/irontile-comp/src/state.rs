@@ -358,6 +358,11 @@ pub struct Irontile {
     /// for its global.
     #[allow(dead_code)]
     pub cursor_shape_state: CursorShapeManagerState,
+    /// pointer-constraints and relative-pointer globals; see `constraint.rs`.
+    #[allow(dead_code)]
+    pub pointer_constraints_state: smithay::wayland::pointer_constraints::PointerConstraintsState,
+    #[allow(dead_code)]
+    pub relative_pointer_state: smithay::wayland::relative_pointer::RelativePointerManagerState,
     /// Lets a client be told the exact scale of the display it is on, rather
     /// than the whole number `wl_output` is limited to. Held for its global.
     #[allow(dead_code)]
@@ -531,6 +536,10 @@ impl Irontile {
                 std::time::Instant::now(),
             ),
             cursor_shape_state: CursorShapeManagerState::new::<Self>(dh),
+            pointer_constraints_state:
+                smithay::wayland::pointer_constraints::PointerConstraintsState::new::<Self>(dh),
+            relative_pointer_state:
+                smithay::wayland::relative_pointer::RelativePointerManagerState::new::<Self>(dh),
             fractional_scale_state: FractionalScaleManagerState::new::<Self>(dh),
             session_lock_state: smithay::wayland::session_lock::SessionLockManagerState::new::<
                 Self,
@@ -1363,6 +1372,10 @@ impl Irontile {
         // After focus has settled, whatever it settled on: an X11 window that
         // has just taken the keyboard is owed the clipboard again.
         self.offer_selection_to_new_x11_focus();
+        // Constraints are only active while their client has keyboard focus.
+        // Not done in `focus_changed`: smithay calls that with the keyboard
+        // lock held, and checking focus there would deadlock.
+        self.settle_pointer_constraint();
     }
 
     fn settle_keyboard_focus(&mut self) {

@@ -8,12 +8,15 @@ use smithay::backend::input::{
     PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
 };
 use smithay::input::keyboard::{FilterResult, Keycode, xkb};
-use smithay::input::pointer::{AxisFrame, ButtonEvent, CursorIcon, MotionEvent};
+use smithay::input::pointer::{
+    AxisFrame, ButtonEvent, CursorIcon, MotionEvent, RelativeMotionEvent,
+};
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::utils::{Logical, Point, SERIAL_COUNTER, Size};
 use std::time::Duration;
 
 use crate::action;
+use crate::constraint::Held;
 use crate::state::{Drag, DragKind, Irontile, KeyRepeat, REPEAT_DELAY_MS, REPEAT_RATE_HZ};
 
 /// Linux input event code for the right mouse button.
@@ -57,8 +60,21 @@ pub fn handle<B: InputBackend>(
     match event {
         InputEvent::Keyboard { event } => keyboard::<B>(state, event),
         InputEvent::PointerMotionAbsolute { event } => {
+            let Some(pointer) = state.seat.get_pointer() else {
+                return;
+            };
             let location = event.position_transformed(output_size);
-            pointer_motion(state, location, event.time_msec());
+            // Clients using relative-pointer still need a delta. The nested
+            // backend only sends absolute motion, so derive one.
+            let delta = location - pointer.current_location();
+            held_motion(
+                state,
+                location,
+                delta,
+                delta,
+                event.time(),
+                event.time_msec(),
+            );
         }
         // Mice and touchpads report how far they moved, not where they are.
         // Only a tablet or a nested window reports a position, so without this
@@ -67,12 +83,15 @@ pub fn handle<B: InputBackend>(
             let Some(pointer) = state.seat.get_pointer() else {
                 return;
             };
-            let current = pointer.current_location();
-            let moved = Point::<f64, Logical>::from((
-                current.x + event.delta_x(),
-                current.y + event.delta_y(),
-            ));
-            pointer_motion(state, clamp_to_displays(state, moved), event.time_msec());
+            let moved = clamp_to_displays(state, pointer.current_location() + event.delta());
+            held_motion(
+                state,
+                moved,
+                event.delta(),
+                event.delta_unaccel(),
+                event.time(),
+                event.time_msec(),
+            );
         }
         InputEvent::PointerButton { event } => pointer_button::<B>(state, &event),
         InputEvent::PointerAxis { event } => pointer_axis::<B>(state, &event),
@@ -306,6 +325,65 @@ fn clamp_to_displays(state: &Irontile, point: Point<f64, Logical>) -> Point<f64,
     }
 }
 
+/// Pointer motion that respects pointer constraints and sends relative motion.
+///
+/// `to` is where the pointer goes if it isn't locked or confined. The deltas
+/// are the raw device deltas, not clamped to the screen edges.
+fn held_motion(
+    state: &mut Irontile,
+    to: Point<f64, Logical>,
+    delta: Point<f64, Logical>,
+    delta_unaccel: Point<f64, Logical>,
+    utime: u64,
+    time: u32,
+) {
+    let Some(pointer) = state.seat.get_pointer() else {
+        return;
+    };
+    // Compositor drags ignore constraints.
+    if state.drag.is_some() {
+        pointer_motion(state, to, time);
+        return;
+    }
+
+    let held = state.pointer_held(&pointer);
+    let under = state.surface_under(pointer.current_location());
+    pointer.relative_motion(
+        state,
+        under,
+        &RelativeMotionEvent {
+            delta,
+            delta_unaccel,
+            utime,
+        },
+    );
+    match held {
+        Held::Free => {}
+        Held::Locked => {
+            pointer.frame(state);
+            return;
+        }
+        // Moves that would leave the surface or region are dropped, not
+        // clamped.
+        Held::Confined {
+            surface,
+            origin,
+            region,
+            scale,
+        } => {
+            let stays = state
+                .surface_under(to)
+                .is_some_and(|(under, _)| under == surface)
+                && crate::constraint::region_contains(region.as_ref(), to - origin, scale);
+            if !stays {
+                pointer.frame(state);
+                return;
+            }
+        }
+    }
+    pointer_motion(state, to, time);
+}
+
 fn pointer_motion(state: &mut Irontile, location: Point<f64, Logical>, time: u32) {
     let Some(pointer) = state.seat.get_pointer() else {
         return;
@@ -356,6 +434,8 @@ fn pointer_motion(state: &mut Irontile, location: Point<f64, Logical>, time: u32
         },
     );
     pointer.frame(state);
+    // Activate a constraint on the surface now under the pointer, if any.
+    state.settle_pointer_constraint();
 }
 
 /// Turns one step of a drag into resize commands.
