@@ -15,6 +15,7 @@ use smithay::reexports::wayland_server::backend::ObjectId;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{IsAlive, Serial};
 use smithay::wayland::seat::WaylandFocus;
+use smithay::xwayland::X11Surface;
 
 use crate::state::Irontile;
 
@@ -38,6 +39,18 @@ impl KeyboardFocus {
     /// creates it, and the surface follows a beat later. Returning `None`
     /// there rather than asserting is the difference between a keystroke going
     /// nowhere for one frame and the session ending in a panic.
+    /// The X11 window behind this focus, if it is one.
+    ///
+    /// X11 windows also need the X input focus set, which only the window
+    /// manager does. Xwayland delivers keys by X focus, so without it an X11
+    /// window gets no keyboard input.
+    fn x11(&self) -> Option<&X11Surface> {
+        match self {
+            KeyboardFocus::Window(window) => window.x11_surface(),
+            _ => None,
+        }
+    }
+
     pub fn surface(&self) -> Option<WlSurface> {
         match self {
             KeyboardFocus::Window(window) => {
@@ -99,9 +112,9 @@ impl From<KeyboardFocus> for WlSurface {
     }
 }
 
-/// Every variant ultimately delivers to a `wl_surface`, so each method hands
-/// off to the surface's own implementation -- and does nothing at all while
-/// there is no surface yet, which is a state only an X11 window is ever in.
+/// Each method forwards to the focused `wl_surface`, and does nothing if there
+/// is no surface yet (only possible for X11 windows). X11 windows go through
+/// smithay's `X11Surface` target instead, which also sets the X input focus.
 impl KeyboardTarget<Irontile> for KeyboardFocus {
     fn enter(
         &self,
@@ -110,6 +123,9 @@ impl KeyboardTarget<Irontile> for KeyboardFocus {
         keys: Vec<KeysymHandle<'_>>,
         serial: Serial,
     ) {
+        if let Some(x11) = self.x11() {
+            return KeyboardTarget::enter(x11, seat, data, keys, serial);
+        }
         let Some(surface) = self.surface() else {
             return;
         };
@@ -117,6 +133,9 @@ impl KeyboardTarget<Irontile> for KeyboardFocus {
     }
 
     fn leave(&self, seat: &Seat<Irontile>, data: &mut Irontile, serial: Serial) {
+        if let Some(x11) = self.x11() {
+            return KeyboardTarget::leave(x11, seat, data, serial);
+        }
         let Some(surface) = self.surface() else {
             return;
         };
@@ -132,6 +151,9 @@ impl KeyboardTarget<Irontile> for KeyboardFocus {
         serial: Serial,
         time: u32,
     ) {
+        if let Some(x11) = self.x11() {
+            return KeyboardTarget::key(x11, seat, data, key, state, serial, time);
+        }
         let Some(surface) = self.surface() else {
             return;
         };
@@ -145,6 +167,9 @@ impl KeyboardTarget<Irontile> for KeyboardFocus {
         modifiers: ModifiersState,
         serial: Serial,
     ) {
+        if let Some(x11) = self.x11() {
+            return KeyboardTarget::modifiers(x11, seat, data, modifiers, serial);
+        }
         let Some(surface) = self.surface() else {
             return;
         };
