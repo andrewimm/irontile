@@ -16,8 +16,11 @@ use irontile_layout::{Command, InsertTarget};
 use smithay::desktop::Window;
 use smithay::utils::{Logical, Rectangle};
 use smithay::wayland::selection::SelectionTarget;
+use smithay::xwayland::xwm::settings::Value;
 use smithay::xwayland::xwm::{Reorder, ResizeEdge, XwmId};
-use smithay::xwayland::{X11Surface, X11Wm, XWayland, XWaylandEvent, XwmHandler};
+use smithay::xwayland::{
+    X11Surface, X11Wm, XWayland, XWaylandClientData, XWaylandEvent, XwmHandler,
+};
 
 use crate::state::Irontile;
 
@@ -35,12 +38,16 @@ pub struct Xwayland {
     /// client started before then would find no server, so the variable is not
     /// set at all rather than set to something that is not listening yet.
     pub display: Option<u32>,
+    /// Xwayland's client scale; 1 unless `native_resolution` is on. See
+    /// [`client_scale`].
+    pub scale: f64,
 }
 
 impl std::fmt::Debug for Xwayland {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Xwayland")
             .field("display", &self.display)
+            .field("scale", &self.scale)
             .field("wm", &self.wm.is_some())
             .finish()
     }
@@ -99,11 +106,28 @@ pub fn start(state: &mut Irontile) {
     // started again after the server came up.
     let display_number = server.display_number();
 
+    // Must be set before Xwayland binds wl_output, since it sizes its screen
+    // from the outputs it sees then.
+    let scale = client_scale(state);
+    if scale != 1.0 {
+        if let Some(data) = client.get_data::<XWaylandClientData>() {
+            data.compositor_state.set_client_scale(scale);
+        }
+        tracing::info!(
+            scale,
+            "X11 programs draw at the displays' native resolution"
+        );
+    }
+    let cursor_size = state.config.cursor.size;
+
     let inserted = handle.insert_source(server, move |event, _, state| match event {
         XWaylandEvent::Ready { x11_socket, .. } => {
             let wm = X11Wm::start_wm(state.loop_handle.clone(), x11_socket, client.clone());
             match wm {
-                Ok(wm) => {
+                Ok(mut wm) => {
+                    if scale != 1.0 {
+                        tell_x11_the_scale(&mut wm, scale, cursor_size);
+                    }
                     if let Some(xwayland) = state.xwayland.as_mut() {
                         xwayland.wm = Some(wm);
                     }
@@ -127,10 +151,48 @@ pub fn start(state: &mut Irontile) {
                 token,
                 wm: None,
                 display: Some(display_number),
+                scale,
             });
             tracing::info!(display = display_number, "Xwayland is starting");
         }
         Err(err) => tracing::warn!(%err, "could not watch Xwayland"),
+    }
+}
+
+/// The client scale to give Xwayland: 1, or with `native_resolution` on, the
+/// largest display scale.
+///
+/// There is one Xwayland for all displays, so it can only have one scale.
+/// Taking the largest means other displays downscale rather than upscale.
+/// Falls back to the configured scales if no displays are up yet.
+fn client_scale(state: &Irontile) -> f64 {
+    if !state.config.xwayland.native_resolution {
+        return 1.0;
+    }
+    let largest = |scales: &mut dyn Iterator<Item = f64>| {
+        scales
+            .filter(|scale| scale.is_finite() && *scale > 0.0)
+            .fold(None, |most: Option<f64>, scale| {
+                Some(most.map_or(scale, |m| m.max(scale)))
+            })
+    };
+    largest(&mut state.arrangement.iter().map(|spec| spec.scale))
+        .or_else(|| largest(&mut state.config.outputs.iter().filter_map(|o| o.scale)))
+        .unwrap_or(1.0)
+}
+
+/// Sets `Xft/DPI` and `Gtk/CursorThemeSize` over XSETTINGS to match the scale,
+/// so GTK and Qt programs keep normal-sized text and cursors.
+fn tell_x11_the_scale(wm: &mut X11Wm, scale: f64, cursor_size: i32) {
+    // XSETTINGS gives the DPI in 1024ths.
+    let dpi = (96.0 * scale * 1024.0).round() as i32;
+    let cursor = (f64::from(cursor_size) * scale).round() as i32;
+    let settings = [
+        ("Xft/DPI".to_owned(), Value::from(dpi)),
+        ("Gtk/CursorThemeSize".to_owned(), Value::from(cursor)),
+    ];
+    if let Err(err) = wm.set_xsettings(settings.into_iter()) {
+        tracing::warn!(%err, "could not tell X11 programs the display's scale");
     }
 }
 

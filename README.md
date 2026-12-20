@@ -576,6 +576,24 @@ session's launches here too, and from the outside the two are
 indistinguishable. Turn it on when irontile is the only session, which is when
 it is the true thing to say.
 
+**X11 programs on a scaled display.** X11 programs don't know about display
+scaling. By default they draw at scale 1 and irontile upscales them, which looks
+blurry. With this on, Xwayland reports the displays at their physical resolution
+and X11 programs render at full resolution:
+
+```toml
+[xwayland]
+native_resolution = true
+```
+
+The catch is that X11 programs which don't scale their own UI will look smaller.
+irontile sets `Xft/DPI` and `Gtk/CursorThemeSize` over XSETTINGS to match the
+scale, so text and cursors in GTK and Qt programs stay a normal size. Off by
+default.
+
+Xwayland gets a single scale for all displays: the largest one. The setting is
+read when Xwayland starts, so changing it needs a new session.
+
 **Turning the displays off.** After a stretch with nobody at the keyboard, the
 compositor can stop driving the displays. Written as a length of time, with a
 unit, because ten minutes and ten seconds are the difference between a setting

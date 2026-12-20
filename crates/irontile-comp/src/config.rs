@@ -41,6 +41,8 @@ pub struct Config {
     pub session: SessionConfig,
     /// When to stop driving the displays.
     pub power: PowerConfig,
+    /// How X11 programs are shown.
+    pub xwayland: XwaylandConfig,
 }
 
 impl Default for Config {
@@ -60,6 +62,7 @@ impl Default for Config {
             startup: Vec::new(),
             session: SessionConfig::default(),
             power: PowerConfig::default(),
+            xwayland: XwaylandConfig::default(),
         }
     }
 }
@@ -186,6 +189,7 @@ impl Config {
             startup,
             session: file.session,
             power,
+            xwayland: file.xwayland,
         })
     }
 }
@@ -565,6 +569,7 @@ struct ConfigFile {
     startup: StartupConfig,
     session: SessionConfig,
     power: PowerFile,
+    xwayland: XwaylandConfig,
     cursor: CursorConfig,
     input: InputConfig,
     animation: AnimationConfig,
@@ -583,6 +588,7 @@ impl Default for ConfigFile {
             startup: StartupConfig::default(),
             session: SessionConfig::default(),
             power: PowerFile::default(),
+            xwayland: XwaylandConfig::default(),
             cursor: CursorConfig::default(),
             input: InputConfig::default(),
             animation: AnimationConfig::default(),
@@ -712,6 +718,18 @@ impl Default for SessionConfig {
             announce_to_systemd: false,
         }
     }
+}
+
+/// How X11 programs are shown.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, default)]
+pub struct XwaylandConfig {
+    /// Have X11 programs render at the display's physical resolution instead
+    /// of at scale 1 and being upscaled.
+    ///
+    /// Off by default: X11 programs that don't scale their own UI come out
+    /// smaller. Only read when Xwayland starts.
+    pub native_resolution: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1514,6 +1532,23 @@ mod tests {
                 vec!["waybar".to_owned()],
             ]
         );
+    }
+
+    #[test]
+    fn x11_programs_are_stretched_unless_asked_otherwise() {
+        // Off unless asked for: turning it on shrinks the interface of every
+        // X11 program that does not scale itself, which nobody should find
+        // out about by upgrading.
+        let config = Config::parse("").unwrap();
+        assert!(!config.xwayland.native_resolution);
+        let asked = Config::parse(
+            r#"
+            [xwayland]
+            native_resolution = true
+            "#,
+        )
+        .unwrap();
+        assert!(asked.xwayland.native_resolution);
     }
 
     #[test]
