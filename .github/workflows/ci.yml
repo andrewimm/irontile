@@ -25,6 +25,8 @@ env:
   # installed, and assert that even a name nobody has still lands on a fallback.
   # A runner image happens to ship one; a container does not, and a test that
   # passes only where the image is fat is a test nobody can reproduce.
+  # fonts-dejavu-core: the bar and lock screen tests draw text, and cosmic-text
+  # panics if there are no fonts at all. Ubuntu 26.04 doesn't come with any.
   # The two at the end are the lock screen's: pam-sys links libpam and
   # generates its bindings with bindgen, which loads libclang at build time.
   # Neither the headers nor libclang.so are on a runner by default, and
@@ -33,6 +35,7 @@ env:
     libxkbcommon-dev
     libwayland-dev
     hicolor-icon-theme
+    fonts-dejavu-core
     libinput-dev
     libudev-dev
     libseat-dev
