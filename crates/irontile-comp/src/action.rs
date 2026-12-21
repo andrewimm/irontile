@@ -55,10 +55,17 @@ pub fn perform(state: &mut Irontile, action: &Action) -> Vec<Event> {
             axis: *axis,
         }),
         Action::Equalize => state.apply(Command::Equalize { window: None }),
-        Action::ToggleFloating => state.apply(Command::SetFloating {
-            window: None,
-            floating: None,
-        }),
+        Action::ToggleFloating => {
+            let window = state.placements.focused;
+            let events = state.apply(Command::SetFloating {
+                window: None,
+                floating: None,
+            });
+            if let Some(id) = window {
+                state.fit_floated_x11(id);
+            }
+            events
+        }
         Action::ToggleFullscreen => state.apply(Command::SetFullscreen {
             window: None,
             fullscreen: None,

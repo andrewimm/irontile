@@ -14,13 +14,14 @@
 
 use irontile_layout::{Command, InsertTarget};
 use smithay::desktop::Window;
-use smithay::utils::{Logical, Rectangle};
+use smithay::utils::{Logical, Rectangle, Size};
 use smithay::wayland::selection::SelectionTarget;
 use smithay::xwayland::xwm::settings::Value;
 use smithay::xwayland::xwm::{Reorder, ResizeEdge, XwmId};
 use smithay::xwayland::{
     X11Surface, X11Wm, XWayland, XWaylandClientData, XWaylandEvent, XwmHandler,
 };
+use std::sync::Mutex;
 
 use crate::state::Irontile;
 
@@ -276,11 +277,28 @@ impl XwmHandler for Irontile {
         h: Option<u32>,
         _reorder: Option<Reorder>,
     ) {
-        if let Some(id) = self.window_id_of_x11(&window)
-            && let Some(rect) = self.cell_of_x11(id)
-        {
-            let _ = window.configure(Some(rect));
-            return;
+        if w.is_some() || h.is_some() {
+            let current = window.geometry().size;
+            remember_wanted_size(
+                &window,
+                Size::from((
+                    w.map_or(current.w, |w| w as i32),
+                    h.map_or(current.h, |h| h as i32),
+                )),
+            );
+        }
+        if let Some(id) = self.window_id_of_x11(&window) {
+            // Floating windows get the size they ask for, but not the position:
+            // the user decides where windows go.
+            if let Some(size) = wanted_size(&window)
+                && self.resize_floating(id, size)
+            {
+                return;
+            }
+            if let Some(rect) = self.cell_of_x11(id) {
+                let _ = window.configure(Some(rect));
+                return;
+            }
         }
         // Not ours to place: an override-redirect window, or one that has not
         // been mapped yet. It gets what it asked for.
@@ -462,7 +480,81 @@ impl Irontile {
     }
 }
 
+/// The last size an X11 window asked to be, in our coordinates.
+///
+/// Kept so a window floated after the fact can be given the size it wanted,
+/// rather than the size of the tile it was in.
+struct WantedSize(Mutex<Option<Size<i32, Logical>>>);
+
+fn remember_wanted_size(window: &X11Surface, size: Size<i32, Logical>) {
+    let data = window.user_data();
+    data.insert_if_missing_threadsafe(|| WantedSize(Mutex::new(None)));
+    if let Some(wanted) = data.get::<WantedSize>() {
+        *wanted.0.lock().unwrap() = Some(size);
+    }
+}
+
+fn wanted_size(window: &X11Surface) -> Option<Size<i32, Logical>> {
+    *window.user_data().get::<WantedSize>()?.0.lock().unwrap()
+}
+
 impl Irontile {
+    /// Gives a floating window's client area the given size, keeping its top
+    /// left corner where it is. Returns false, changing nothing, if the window
+    /// isn't floating.
+    fn resize_floating(&mut self, id: irontile_layout::WindowId, size: Size<i32, Logical>) -> bool {
+        let Some(placement) = self.placements.placements.iter().find(|p| p.window == id) else {
+            return false;
+        };
+        if placement.kind != irontile_layout::PlacementKind::Floating {
+            return false;
+        }
+        let content = self.content_rect(placement.rect, placement.kind);
+        let wanted = irontile_layout::Rect::new(content.x, content.y, size.w.max(1), size.h.max(1));
+        let border = self.config.theme.border_width;
+        self.apply(Command::MoveFloating {
+            window: Some(id),
+            rect: wanted.inset(-border),
+        });
+        self.reflow();
+        true
+    }
+
+    /// Resizes a window that has just been floated to the size it last asked
+    /// for, if it is an X11 window that asked. Centred on where it was, since
+    /// it is usually shrinking out of a tile.
+    pub fn fit_floated_x11(&mut self, id: irontile_layout::WindowId) {
+        // Floating takes effect on the next reflow, so do it now.
+        self.reflow();
+        let Some(size) = self
+            .windows
+            .window(id)
+            .and_then(|window| window.x11_surface())
+            .and_then(wanted_size)
+        else {
+            return;
+        };
+        let Some(placement) = self.placements.placements.iter().find(|p| p.window == id) else {
+            return;
+        };
+        if placement.kind != irontile_layout::PlacementKind::Floating {
+            return;
+        }
+        let centre = placement.rect.center();
+        let border = self.config.theme.border_width;
+        let content = irontile_layout::Rect::new(
+            centre.x - size.w / 2,
+            centre.y - size.h / 2,
+            size.w.max(1),
+            size.h.max(1),
+        );
+        self.apply(Command::MoveFloating {
+            window: Some(id),
+            rect: content.inset(-border),
+        });
+        self.reflow();
+    }
+
     /// Puts the focused X11 window at the top of X11's own stacking order.
     ///
     /// Tiled windows do not overlap, so this changes nothing on screen. It
